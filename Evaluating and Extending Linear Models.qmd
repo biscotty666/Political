@@ -1,0 +1,328 @@
+---
+title: "Evaluating and Extending Linear Models"
+format: gfm
+---
+
+[Source](https://whittkilburn.github.io/inpolr/ch11.html)
+
+```{r}
+options(paged.print = F, digits = 4)
+```
+
+```{r}
+#| message: false
+library(tidyverse)
+library(collapse)
+library(magrittr)
+library(survey)
+library(memisc)
+library(car)
+```
+
+```{r}
+load("data/anes 2020 survey data.rdata")
+anes_20 %<>%
+  fmutate(partyid7pt = fct_recode(V201231x,
+                                  NULL = "-9. Refused",
+                                  NULL = "-8. Don't know"),
+          partyid_num = as.numeric(partyid7pt),
+          attend_num = as.numeric(attend))
+anes_20 %<>%
+  fmutate(
+    sex = fct_recode(V201600, NULL = "-9. Refused"),
+    race_category = fct_recode(V201549x,
+      NULL = "-9. Refused",
+      NULL = "-8. Don't know"
+    ),
+    race_category = ifelse(race_category == "1. White, non-Hispanic", 0, 1),
+    age = V201507x,
+    age = na_if(age, -9),
+    edu = V201511x,
+    edu = fct_recode(edu,
+      NULL = "-9. Refused",
+      NULL = "-8. Don't know"
+    ),
+    edu = fct_recode(edu,
+      "1. Less than HS" = "1. Less than high school credential",
+      "2. HS cred." = "2. High school credential",
+      "3. Some post HS" = "3. Some post-high school, no bachelor's degree",
+      "4. Bachelor's degree" = "4. Bachelor's degree",
+      "5. Graduate degree" = "5. Graduate degree"
+    ),
+    never_married = ifelse(V201508 == "6. Never married", 1, 0)
+  )
+make_design <- function() svydesign(data = anes_20, ids = ~V200015c,
+                    strata = ~V200015d, weights = ~V200015b, nest = TRUE)
+anes2020_design <- make_design()
+regmodel4 <- svyglm(partyid_num ~ edu + sex + race_category +
+                      age + attend_num + never_married,
+                    design = anes2020_design)
+summary(regmodel4)
+```
+
+# Assumptions
+
+## Residuals vs fitted values
+
+- any clear curvature or systematic trends suggest nonlinearities present in the relationship between Y and X
+- if residuals clearly increase or decrease in spread as fitted values increase, indicates error variance not constant
+- points that deviate from others suggest outliers or influential data points
+
+### Q-Q Plot
+
+The plot pairs quantiles of the model residuals with residuals from a hypothetical normal distribution, plotting them in pairs
+
+```{r eelm-1}
+residuals <- residuals(regmodel4)
+qqnorm(residuals)
+qqline(residuals, col = "red")
+```
+
+Deviations from normality at each end is demonstrated.
+
+### Residuals vs fitted values
+
+```{r eelm-2}
+fitted_values <- fitted(regmodel4)
+plot(fitted_values, residuals,
+     xlab = "Fitted Values", ylab = "Residuals", pch = 20)
+abline(h = 0, col = "red", lwd = 2)
+```
+
+Notable outliers and a slight fanning at the lower and upper ends suggest heteroskdasticity.
+
+This heteroskedasticity may arise for a few reasons. First, it could stem from the complex survey design of the data, where nonconstant error variance results from differing regional strata or interview clusters. Fortunately, the svyglm() estimator adjusts for this design effect by producing robust standard errors, so we need not be overly concerned about this source. Second, the heteroskedasticity may relate to the distribution of the party identification variable, which is concentrated at the extreme points of the scale (Strong Democrat or Strong Republican). The model’s demographic predictors may generate larger residuals for these strong partisans.
+
+Addressing this issue could involve respecifying the model. Potential remedies include adding omitted variables to reduce bias, introducing interaction terms to account for conditional relationships, or considering alternative estimators. For instance, the assumption of one slope across all education levels may not hold, suggesting a more flexible specification.
+
+### Collinearity of independent variables
+
+Variance inflation factors (VIFs)
+
+```{r}
+vif(regmodel4)
+```
+
+All values are close to 1, with the highest being 1.690 for never_married, suggesting only a small degree of variance inflation. _Generally, VIF values exceeding 5 or 10 are considered a threshold for problematic multicollinearity that may require further attention_.
+ 
+Note that multicollinearity is not inherently problematic. While it can inflate standard errors and reduce the precision of individual slope estimates, it does not affect the overall fit or predictive power of the model. 
+ 
+## Unusual observations
+
+Three key sources:
+
+- outliers, which have excessively large residuals
+- high leverage obervations, which have unusual values on independent variables
+- influential observations, with both large residuals and high leverage
+
+### Outliers
+
+Observations with unusually large residuals, meaning the actual values deviate significantly from model predictions. This was already seen visually above.
+
+Studentized residuals are standardized versions of the residuals, adjusted to account for the variability of each residual and the influence of the observation on the model. 
+
+These residuals are calculated by dividing each residual by its estimated standard deviation. This adjustment makes it easier to compare residuals across observations and detect outliers. 
+
+_Typically, studentized residuals greater than 2 (or greater than 3 in large datasets, such as the ANES survey) signal potential outliers_.
+
+```{r}
+stand_residuals <- rstudent(regmodel4)
+summary(stand_residuals)
+```
+
+In the book, the results were 
+
+```
+##    Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+##  -4.304  -0.719  -0.041  -0.016   0.687   5.181
+```
+
+```{r}
+sum(abs(stand_residuals) > 3)
+```
+
+To determine whether these outliers meaningfully affect the model, we next investigate their leverage and influence on the regression results. (There aren't any, but in the text there were 31)
+
+## Leverage and influence
+
+Observations with high leverage are those that are far from the “center” of the independent variables — meaning they are distant from the mean values across all predictors. High leverage points can have a substantial impact on the regression results because of their unique positions.
+
+High leverage alone does not always indicate a problematic observation. For an observation to disproportionately influence the model, it must combine high leverage with an unusually large residual (an outlier). This combination indicates that the observation significantly alters the slope estimates or fitted values.
+
+A conventional rule of thumb is that leverage values (or “hat values”) exceeding 2 to 3 times the ratio of model parameters (number of slopes + intercept) to the sample size are considered unusually large. For instance, in the case of regmodel4, with approximately 20 to 30 model parameters and a sample size of 4433, the threshold for high leverage would be around 0.004 to 0.006.
+
+```{r}
+hat_values <- hatvalues(regmodel4)
+summary(hat_values)
+```
+ 
+The results for regmodel4 indicate that some observations exceed the leverage threshold, as the maximum value is notably higher than the third quartile. These points warrant further examination to assess their influence on the model.
+
+Cook’s distance combines two key diagnostics — a standardized residual and leverage — into a single statistic to identify influential observations. It measures how much the fitted regression values would change if a particular observation were removed. Observations with large Cook’s distance values can disproportionately affect the regression results.
+
+```{r}
+influence <- cooks.distance(regmodel4)
+summary(influence)
+```
+
+A common rule of thumb is that observations with a Cook’s distance greater than $\frac{4}{n}$ may be considered influential. Since Cook’s distance is always positive, and with $n=4433$, this threshold is $\frac{4}{4433}\approx 0.0009$. Given that the maximum Cook’s distance in the model is only 0.005, none of the observations appear to be especially problematic.
+
+# Interactions in linear models
+
+## Religious belonging and behaviour interaction in party identification
+
+Both being evangelical protestant and frequent service attendance are associated with stronger Rep party identity. But, among evangelical protestants, does more frequent service attendance lead to stronger Rep party identification? The interaction answers this.
+
+The model is:
+
+$$
+Y = a + b_1X_{1evang} + b_2X_{2attend}+b_3X_{1evang} \times X_{2attend}
+$$
+
+For non-evangelicals, since $X_{1evang} = 0$, the model leaves
+
+$$
+Y = a + b_1X_{1evang} + b_2X_{2attend}
+$$
+And for evangelicals:
+
+$$
+Y = a + b_1X_{1evang} + (b_2 + b_3)X_{2attend}
+$$
+
+```{r}
+anes_raw <- data.table::fread("data/anes/anes_timeseries_2020_csv_20220210.csv")
+anes_raw %<>% fsubset(!is.na(V200015b))
+```
+
+```{r}
+V202468x <- anes_raw$V202468x %>% 
+  replace(., . < 0, NA) %>% 
+  as_factor()
+```
+
+```{r}
+anes_20 %<>% cbind(V202468x)
+```
+
+The variable `evang` is scored 1 for respondent belonging to the evangelical Protestant tradition, 0 otherwise. To explore an interaction between evangelical Protestant religious belonging and service attendance, we will treat service attendance `attend` as a numeric measure. The numeric variable for religious service attendance is `attend_num`.
+
+To simplify the model, we will treat formal educational attainment as a numeric variable, `edu`. The `edu` variable from `regmodel4` is converted to a numeric with `as.numeric()`.
+
+We will add one additional control, household income, as a numeric measure, to disentangle income from religious service attendance.
+
+```{r}
+anes_20 %<>%
+  fmutate(evang = ifelse(relig_trad == "2. Evangelical Protestant", 1, 0),
+          edu = as.numeric(edu),
+          income = as.numeric(V202468x))
+```
+
+```{r}
+anes2020_design <- make_design()
+```
+
+```{r}
+regmodel5 <- svyglm(partyid_num ~ edu + sex + race_category +
+                      age + never_married + income + 
+                      evang + attend_num, design = anes2020_design)
+summary(regmodel5)
+```
+
+Both evangelical and attendance have positive slopes with small p-values, indicating Republican tendencies. OTOH, being single and being female tend to move away from Republicans.
+
+Text we create an interaction with `evang` and `attend_num` by multiplying them.
+
+```{r}
+regmodel6 <- svyglm(partyid_num ~ edu + sex + race_category +
+                      age + never_married + income + 
+                      evang + attend_num +
+                      evang * attend_num, 
+                    design = anes2020_design)
+summary(regmodel6)
+```
+
+```{r}
+#| warning: false
+mtable("Model 1" = regmodel5, "Model 2" = regmodel6,
+                    sdigits = 2)
+```
+
+The negative interaction value indicates that, for evangelicals, increased service attendance tends to decrease Rep party association compared to non-evangelicals, specifically for each 1 unit increase in attendance, the slope of `attend_num` decreases by 0.224! The p-value is significant, although perhaps on the cusp.
+
+For evangelicals, the magnitude of the relationship is $0.404 - 0.224 = 0.181$, while for non-evangelicals it is 0.404.
+
+A test is whether the combined effect for evangelicals is distinguishable from 0 in the population.
+
+```{r}
+linearHypothesis(regmodel6,
+                 hypothesis.matrix = "attend_num + evang:attend_num = 0")
+```
+
+The linear hypothesis tests if the slope for religious attendance among evangelicals is significantly different from 0. Here it is, indicating the religious attendance has a weak significant relationship with party interaction among evangelicals.
+
+```{r}
+regmodel6$coefficients
+```
+
+Being a nominal evangelical (who never attends religious services) is associated with an increase of `1.02962` points on the party identification scale (shifting toward stronger Republican identification), compared to a non-evangelical who also never attends services.
+
+As service attendance increases, influence of being evangelical depends on the combination of the slpe and interactive term. For non-attending evangelicals, the impact is $1.02962 + (-0.22359 * 0) = 1.02962$. As attendance increases from 0 to 3, the impact lessens to $1.02962+(-0.22359*3)=0.35885$. With weekly attendence, the effect of being evangelical decreases to about a third of the level for nominal, non-attending evangelicals.
+
+### Model based predictions
+
+Create the prediction dataset specifying "average" values for the independent variables, and specific values for combinations of interaction terms. Here we compare an evangelical who does not attend vs one that attends, assuming a male with some post-high school education, 45 year old, with an income 65k to 70k, married or divorced.
+
+```{r}
+rep2 <- partial(rep, times = 2)
+predictiondata <- data.frame(
+  edu = rep2(3),
+  sex = rep2("1. Male"),
+  race_category = rep2(0),
+  age = rep2(45),
+  never_married = rep2(0),
+  income = rep2(12),
+  evang = rep2(1),
+  attend_num = c(3, 0)
+)
+```
+
+```{r}
+predictions <-
+  predict(regmodel6, predictiondata, interval = "confidence")
+confint(predictions)
+```
+
+```{r}
+predict(regmodel6, predictiondata, interval = "prediction")
+```
+
+The model based predictions show that a weekly attending evangelical Protestant, given the other characteristics on average identifies as an Independent-leaning Republican (5.33), while a nominal evangelical identifies closely on the scale (4.79), but more Independent. (I don't know where these numbers come from.)
+
+# Testing and refining linear models
+
+Presenting and interpreting regression results requires thoughtful model specification and a clear strategy for communicating findings. A standard approach involves presenting a series of nested models, starting with a parsimonious specification focused on the primary relationships of interest and gradually adding covariates as control variables. The models are combined into a table such as reg_table presented in this chapter. It is not uncommon to see three or four models specified this way. This stepwise approach, a sensitivity analysis, assesses the stability of the primary slopes of interest, as additional control variables are introduced. It also helps distinguish between potential sources of spuriousness (confounding variables) and mediation (variables that explain part of the relationship). Whether a variable serves as a confounder or mediator should be guided by prior theory and literature.
+
+When interpreting model estimates, pay close attention to patterns in slope changes across model specifications; a decrease in magnitude when adding controls may indicate partial mediation or confounding effects. Remember, adding variables to a model effectively moves their relationship with the dependent variable out of the error term and into the model, isolating their contribution. A good linear model requires careful, theory drive model specification and clear sensitivity analysis to provide for drawing valid conclusions and effective communication about the sensitivity of the model to alternative specifications.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

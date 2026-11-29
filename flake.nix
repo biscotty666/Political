@@ -24,6 +24,7 @@
             crsuggest
             collapse
             dendextend
+            effects
             ggrepel
             ggspatial
             gt
@@ -40,6 +41,7 @@
             readtext
             seededlda
             sf
+            sjPlot
             smacof
             styler
             survey
