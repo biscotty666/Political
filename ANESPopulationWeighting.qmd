@@ -1,0 +1,112 @@
+---
+title: "ANES Weighting for Population"
+format: gfm
+---
+
+```{r}
+#| message: false
+options(paged.print = F)
+libraries <- c(
+  "tidyverse", "survey", "srvyr", "broom",
+  "gt", "gtsummary", "censusapi", "magrittr",
+  "collapse", "zeallot", "haven"
+)
+
+invisible(lapply(libraries, library, character.only = T))
+```
+
+The ANES data is weighted to the sample, not to the population. To generalize about the population, the data must be weighted against the full population count. 
+
+For 2020, the methodology recommends using the Current Population Survey (CPS) to determine the number of non-institutional US citizens aged 18 or older living in the 50 states in March 2020. 
+
+```{r}
+anes_20 <- srvyrexploR::anes_2020
+```
+
+```{r}
+anes_24 <- read_stata("data/anes_timeseries_2024_stata_20260519.dta")
+```
+
+```{r}
+cps_state_in_20 <- getCensus(
+  name = "cps/basic/mar",
+  vintage = 2020,
+  region = "state",
+  vars = c(
+    "HRMONTH", "HRYEAR4",
+    "PRTAGE", "PRCITSHP", "PWSSWGT"
+  ),
+  key = Sys.getenv("CENSUS_KEY")
+)
+cps_state_in_20 %<>%
+  dapply(as.numeric)
+cps_narrow_resp_20 <- cps_state_in_20 %>% 
+  fsubset(PRTAGE >= 18 & PRCITSHP %in% c(1:4))
+(targetpop_20 <- fsum(cps_narrow_resp_20$PWSSWGT))
+```
+For the 2024 data, according to the documentation, 
+
+> Population benchmarks (control totals) were based on the 2023 American
+Community Survey 1-year estimates, except for population density, which was
+from the 2020 census, and metropolitan status, which was from the March
+supplement of the 2024 Current Population Survey.
+
+
+```{r}
+target_pop_23 <- getCensus(
+  name = "acs/acs1",
+  vintage = 2023,
+  region = "state",
+  vars = "B29001_001E"
+)
+target_pop_23 %<>%
+  fsubset(!state %in% 49:50)
+
+(target_pop_23 <- fsum(target_pop_23$B29001_001E))
+```
+
+Now, adjust the weighting variable by the population of interest.
+
+```{r}
+anes_adjwgt_20 <- anes_20 %>% 
+  fmutate(Weight = V200010b / sum(V200010b) * targetpop_20)
+```
+
+The full post-election weight in 2024 is V240108b
+
+```{r}
+anes_adjwgt_24 <- anes_24 %>% 
+  fsubset(!is.na(V240101b)) %>% 
+  fmutate(Weight = V240108b / sum(V240108b) * target_pop_23)
+anes_24 %>% fsubset(is.na(V240101b))
+```
+
+```{r}
+(anes_des_20 <- anes_adjwgt_20 %>% 
+  as_survey_design(
+    weights = Weight,
+    strata = V200010d,
+    ids = V200010c,
+    nest = T
+  ))
+```
+
+```{r}
+anes_des_24 <- anes_adjwgt_24 %>% 
+  as_survey_design(
+    weights = Weight,
+    strata = V240108d,
+    ids = V240108c,
+    nest = T
+  )
+```
+
+```{r}
+walk2(
+  list(anes_adjwgt_20, anes_adjwgt_24),
+  c("20", "24"),
+  \(x, y) saveRDS(x, paste0("data/anes_adjwgt_", y, ".rds"))
+)
+```
+
+
