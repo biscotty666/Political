@@ -1,0 +1,557 @@
+---
+title: "Voting"
+format: html
+---
+
+[source](https://voteview.com/data)
+
+
+```{r}
+#| message: false
+options(paged.print = F, digits = 4)
+libraries <- c(
+  "tidyverse", "magrittr", "smacof", "ggrepel", 
+  "zeallot", "collapse", "data.table"
+  )
+invisible(lapply(libraries, library, character.only = T))
+```
+
+
+```{r}
+#| eval: false
+rollcalls <- fread("data/HSall_rollcalls.csv")
+parties <- fread("data/HSall_parties.csv")
+```
+
+# Processing
+
+## Process `votes`
+
+### Subset three years 
+
+In order to minimize memory usage, I will first subset the data on read. After preparing my three data sets, I will unload the votes object from memory.
+
+```{r}
+votes <- fread("data/HSall_votes.csv") %>% 
+  fsubset(congress %iin% 117:119, congress, chamber, rollnumber, icpsr, cast_code)
+votes_all %<-%
+  map(c(117:119),
+      \(x) fsubset(votes, congress == x, -congress)
+  )
+rm(votes); gc()
+```
+
+### Cast codes
+
+```{r}
+map(votes_all, \(x) funique(x$cast_code))
+```
+
+Cast Codes
+cast_code 	Description
+0 	Not a member of the chamber when this vote was taken
+1 	Yea
+2 	Paired Yea
+3 	Announced Yea
+4 	Announced Nay
+5 	Paired Nay
+6 	Nay
+7 	Present (some Congresses)
+8 	Present (some Congresses)
+9 	Not Voting (Abstention)
+
+Recode yay as 1 and nay as 0. Present and abstention are recoded to convenient placeholders.
+
+```{r}
+votes_all %<-%
+  map(
+    votes_all,
+    \(x) x %>%
+      fmutate(cast_code = fcase(
+        cast_code == 6, 0,
+        cast_code == 1, 1,
+        cast_code == 7, 5,
+        cast_code == 9, 10
+      ))
+  )
+```
+
+```{r}
+map(votes_all, \(x) table(x$cast_code))
+```
+
+## Process members
+
+```{r}
+members <- fread("data/HSall_members.csv") %>% 
+  fsubset(congress %iin% 117:119)
+members_all  %<-%
+  map(c(117:119),
+      \(x) fsubset(members, congress == x))
+rm(members); gc();
+```
+
+`icprs` is the unique identifier for each member.
+
+## Join member and votes
+
+```{r}
+hs_memb_votes_all %<-%
+  map2(
+    members_all, votes_all,
+    \(members, votes) members %>%
+      fselect(icpsr, chamber, bioname, state_abbrev, party_code) %>%
+      left_join(votes, by = c("icpsr", "chamber")) %>%
+      fselect(
+        chamber, bioname, party_code, state_abbrev,
+        cast_code, rollnumber, icpsr
+      )
+  )
+```
+
+```{r}
+glimpse(hs_memb_votes_all[[1]])
+```
+
+The data includes mock votes from the president when he has made his position public.
+
+```{r}
+fsubset(hs_memb_votes_all[[1]], state_abbrev %==% "USA")
+```
+
+I will remove these from the data.
+
+```{r}
+hs_memb_votes_all <- map(hs_memb_votes_all,
+    \(x) fsubset(x, state_abbrev %!=% "USA"))
+```
+
+```{r}
+hs_memb_votes_all[[2]]
+```
+
+
+# House
+
+Now I will process the House data separately from the Senate data.
+
+```{r}
+h_memb_votes_all  %<-%
+  map(hs_memb_votes_all, 
+      \(x) fsubset(x, chamber %==% "House", -chamber))
+h_memb_votes_all[[1]]
+```
+
+Remove members who did not serve a full term.
+
+```{r}
+c(max_117, max_118, max_119) %<-%
+  map(h_memb_votes_all,
+      \(x) fcount(x, GRPN(bioname)) %$% fmax(N))
+```
+
+```{r}
+microbenchmark <- microbenchmark::microbenchmark
+microbenchmark(
+  dplyr = h_memb_votes_117 %>%
+    group_by(bioname) %>%
+    filter(n() == 996) %>%
+    ungroup(),
+  collapse = h_memb_votes_117 %>%
+    fsubset(GRPN(bioname) == 996)
+)
+```
+
+```{r}
+h_memb_votes_all <-
+  map2(
+    h_memb_votes_all,
+    c(max_117, max_118, max_119),
+    \(x, y) fsubset(x, GRPN(bioname) %==% y)
+  )
+```
+
+Separate the `bioname` into first and last names. Here I will compare the `dplyr::separate` command to `data.table::tstrsplit` together with `collapse::ftransform`.
+
+```{r}
+#| warning: false
+microbenchmark(
+  dplry = h_memb_votes_all[[2]] %>% 
+    separate(bioname, c("last_name", "first"), sep = ", "),
+  coll = h_memb_votes_all[[2]] %>%
+    ftransform(
+      tstrsplit(bioname, ", ", fixed = TRUE) %>%
+        setNames(c("last_name", "first", "suffix"))
+    ) %>%
+    fselect(-bioname, -suffix)
+)
+```
+
+The speed gain is 400\%!
+
+```{r}
+h_memb_votes_all %<-%
+  map(
+    h_memb_votes_all,
+    \(x) x %>%
+      ftransform(
+        tstrsplit(bioname, ", ", fixed = TRUE) %>%
+          setNames(c("last_name", "first", "suffix"))
+      ) %>%
+      fselect(-bioname, -suffix)
+  )
+```
+
+Change `party_code` to character, and create a `name` variable.
+
+```{r}
+h_memb_votes_all %<-%
+  map(
+    h_memb_votes_all,
+    \(x) x %>%
+      fmutate(party_code = fcase(
+        party_code == 100, "D",
+        party_code == 200, "R"
+      )) %>%
+      unite(name, c("last_name", "state_abbrev", "party_code")) %>%
+      fselect(-first, -icpsr)
+  )
+```
+
+```{r}
+table(h_memb_votes_all[[1]]$cast_code)
+```
+
+Unlike the examples, I will convert "present" and "absent" to nay votes.
+
+```{r}
+h_memb_votes_all %<-%
+  map(
+    h_memb_votes_all,
+    \(x) x %>%
+      fmutate(cast_code = fcase(
+        cast_code == 5, 0,
+        cast_code == 10, 0,
+        default = cast_code
+      ))
+  )
+```
+
+```{r}
+table(h_memb_votes_all[[1]]$cast_code)
+```
+
+Now I need to pivot the three tables. 
+
+```{r}
+#| warning: false
+microbenchmark(
+  td = h_memb_votes_all[[2]] %>%
+    pivot_wider(values_from = cast_code, names_from = rollnumber),
+  co = h_memb_votes_all[[2]] %>%
+    pivot("name", "cast_code", "rollnumber", how = "w")
+)
+```
+
+```{r}
+h_memb_votes_all <-
+  map(
+    h_memb_votes_all,
+    \(x) x %>%
+      pivot("name", "cast_code", "rollnumber", how = "w") %>%
+      column_to_rownames(var = "name")
+  )
+```
+
+```{r}
+h_euc_distances <- 
+  map(
+    h_memb_votes_all,
+    \(x) dist(x, method = "euclidean")
+  )
+```
+
+```{r}
+h_euc_distances[[1]] %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+```{r}
+h_man_distances <- 
+  map(
+    h_memb_votes_all,
+    \(x) dist(x, method = "manhattan")
+  )
+h_man_distances[[1]] %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+```{r}
+h_euc_mds <- map(
+  h_euc_distances, \(x) mds(x, ndim = 2, type = "ordinal")
+)
+```
+
+```{r}
+map(1:3, \(x) h_euc_mds[[x]]$stress)
+```
+
+up to .05 is a good fit.
+
+```{r}
+map(1:3, \(x) h_euc_mds[[x]])
+```
+
+Rep Kinzinger is so far away from everyone that I'll drop him.
+
+```{r}
+mds_dfs_euc <- map(
+  h_euc_mds,
+  \(x) as.data.frame(x$conf) %>%
+    ftransform(name = rownames(.))
+)
+```
+
+
+```{r}
+#| eval: false
+mds_df_euc <- as.data.frame(h_117_euc_mds$conf) %>% 
+  rownames_to_column(var = "name") %>% 
+  fsubset(name != "KINZINGER_IL_R")
+```
+
+```{r}
+plot_2d_distance <- function(df, lab) {
+  ggplot(df) +
+    geom_point(aes(x = D1, y = D2)) +
+    geom_text_repel(aes(x = D1, y = D2, label = name), max.overlaps = 40) +
+    labs(x = lab, y = " ") +
+    theme(
+      axis.text.y = element_blank(),
+      axis.ticks.y = element_blank()
+    )
+}
+map(
+  mds_dfs_euc, 
+  \(x) plot_2d_distance(x, "Euclidean distance-based ordering of votes")
+)
+```
+
+```{r}
+mds_dfs_man <- map(
+  h_man_distances,
+  \(x) as.data.frame(x$conf) %>%
+    ftransform(name = rownames(.))
+)
+h_117_man_mds <- mds(h_117_man_distances, ndim = 2, type = "ordinal")
+mds_df_man <- as.data.frame(h_117_man_mds$conf) %>% 
+  rownames_to_column(var = "name") %>% 
+  fsubset(name != "KINZINGER_IL_R")
+```
+
+```{r}
+ggplot(mds_df_man) +
+  geom_point(aes(x = D1, y = D2)) +
+  geom_text_repel(aes(x = D1, y = D2, label = name), max.overlaps = 50) +
+  labs(x = "Manhattan distance-based ordering of votes", y = " ") +
+    theme(axis.text.y = element_blank(), 
+          axis.ticks.y = element_blank())
+```
+
+## 119
+
+```{r}
+HS119_votes <- votes %>% 
+  fsubset(congress == 119) %>% 
+  fselect(chamber, rollnumber, icpsr, cast_code)
+```
+
+```{r}
+funique(HS119_votes$cast_code)
+```
+
+Cast Codes
+cast_code 	Description
+0 	Not a member of the chamber when this vote was taken
+1 	Yea
+2 	Paired Yea
+3 	Announced Yea
+4 	Announced Nay
+5 	Paired Nay
+6 	Nay
+7 	Present (some Congresses)
+8 	Present (some Congresses)
+9 	Not Voting (Abstention)
+
+Recode yay as 1 and nay as 0. Present and abstention are recoded to convenient placeholders.
+
+```{r}
+HS119_votes %<>%
+  fmutate(cast_code = fcase(
+    cast_code == 6, 0,
+    cast_code == 1, 1,
+    cast_code == 7, 5,
+    cast_code == 9, 10
+  ))
+```
+
+```{r}
+duplicated(HS117_votes$icpsr)
+HS117_votes %>% as.matrix() %>% fsubset(c(1, 445))
+```
+
+```{r}
+head(HS119_votes)
+```
+
+```{r}
+HS119_members <- members %>% 
+  fsubset(congress == 119)
+str(HS119_members)
+```
+
+`icprs` is the unique identifier for each member.
+
+
+```{r}
+hs_memb_votes_119 <- HS119_members %>% 
+  fsubset(state_abbrev != "USA") %>% 
+  fselect(icpsr, bioname, state_abbrev, party_code) %>% 
+  right_join(HS119_votes, by = "icpsr") %>% 
+  fselect(chamber, bioname, party_code, state_abbrev,
+          cast_code, rollnumber, icpsr)
+```
+```{r}
+HS119_members %>% 
+  fsubset(state_abbrev != "USA") %>%  fsubset(c(1))
+```
+
+```{r}
+HS119_votes %>% fsubset(c(168))
+```
+
+
+The data includes mock votes from the president when he has made his position public.
+
+```{r}
+h_memb_votes_119 <- hs_memb_votes_119 %>% 
+  fsubset(state_abbrev != "USA" & chamber == "House", -chamber)
+```
+
+
+Remove members who did not serve a full term.
+
+
+
+```{r}
+h_memb_votes_119 %<>% 
+  fsubset(GRPN(bioname) == 699)
+```
+
+```{r}
+h_memb_votes_119 %<>%
+  separate(bioname, c("last_name", "first"), sep = ", " )
+```
+
+```{r}
+funique(h_memb_votes_119$party_code)
+```
+
+
+```{r}
+h_memb_votes_119 %<>%
+  fmutate(party_code = fcase(
+    party_code == 100, "D",
+    party_code == 200, "R",
+    party_code == 328, "I"
+  )) %>% 
+  unite(name, c("last_name", "state_abbrev", "party_code")) %>% 
+  fselect(-first, -icpsr)
+```
+
+```{r}
+table(h_memb_votes_119$cast_code)
+```
+
+Unlike the examples, I will convert "present" and "absent" to nay votes.
+
+```{r}
+h_memb_votes_119 %<>%
+  fmutate(cast_code = fcase(
+    cast_code == 5, 0,
+    cast_code == 10, 0,
+    default = 1
+  ))
+```
+
+```{r}
+table(h_memb_votes_119$cast_code)
+```
+
+
+```{r}
+h_memb_votes_119_wide <- h_memb_votes_119 %>% 
+  pivot("name", "cast_code", "rollnumber", how = "w") %>% 
+  column_to_rownames(var = "name")
+```
+
+```{r}
+h_119_euc_distances <- dist(h_memb_votes_119_wide, method="euclidean")
+```
+
+```{r}
+h_119_euc_distances %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+```{r}
+h_119_man_distances <- dist(h_memb_votes_119_wide, method="manhattan")
+h_119_man_distances %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+```{r}
+h_119_euc_mds <- mds(h_119_euc_distances, ndim = 3, type = "ordinal", init = "random")
+h_119_euc_mds$stress
+```
+
+up to .05 is a good fit.
+
+```{r}
+h_119_euc_mds
+```
+
+Rep Kinzinger is so far away from everyone that I'll drop him.
+
+```{r}
+mds_df_euc_119 <- as.data.frame(h_119_euc_mds$conf) %>% 
+  rownames_to_column(var = "name")
+```
+
+```{r}
+ggplot(mds_df_euc_119) +
+  geom_point(aes(x = D1, y = D2)) +
+  geom_text_repel(aes(x = D1, y = D2, label = name), max.overlaps = 40) +
+  labs(x = "Euclidean distance-based ordering of votes", y = " ") +
+    theme(axis.text.y = element_blank(), 
+          axis.ticks.y = element_blank())
+```
+
+```{r}
+mds_df_euc %>% 
+  fsubset(name == "KINZINGER_IL_R")
+```
+
+```{r}
+h_117_man_mds <- mds(h_117_man_distances, ndim = 2, type = "ordinal")
+mds_df_man <- as.data.frame(h_117_man_mds$conf) %>% 
+  rownames_to_column(var = "name") %>% 
+  fsubset(name != "KINZINGER_IL_R")
+```
+
+```{r}
+ggplot(mds_df_man) +
+  geom_point(aes(x = D1, y = D2)) +
+  geom_text_repel(aes(x = D1, y = D2, label = name), max.overlaps = 50) +
+  labs(x = "Manhattan distance-based ordering of votes", y = " ") +
+    theme(axis.text.y = element_blank(), 
+          axis.ticks.y = element_blank())
+```
+
+

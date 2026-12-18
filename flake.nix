@@ -47,6 +47,8 @@
               memisc
               microbenchmark
               naniar
+              network
+              networkDynamic
               quanteda
               quanteda_textstats
               quanteda_textplots
@@ -55,11 +57,13 @@
               sf
               sjPlot
               smacof
+              sna
               srvyr
               styler
               survey
               tidycensus
               tidyverse
+              tsna
               WDI
               webshot2
               zeallot
