@@ -14,6 +14,8 @@ libraries <- c(
   "zeallot", "collapse", "data.table"
   )
 invisible(lapply(libraries, library, character.only = T))
+stri_replace_all_fixed <- stringi::stri_replace_all_fixed
+microbenchmark <- microbenchmark::microbenchmark
 ```
 
 
@@ -27,15 +29,20 @@ parties <- fread("data/HSall_parties.csv")
 
 ## Process `votes`
 
-### Subset three years 
+### Subset years 
+
+```{r}
+congresses <- c(111, 113, 117, 119)
+```
+
 
 In order to minimize memory usage, I will first subset the data on read. After preparing my three data sets, I will unload the votes object from memory.
 
 ```{r}
 votes <- fread("data/HSall_votes.csv") %>% 
-  fsubset(congress %iin% 117:119, congress, chamber, rollnumber, icpsr, cast_code)
+  fsubset(congress %iin% congresses, congress, chamber, rollnumber, icpsr, cast_code)
 votes_all %<-%
-  map(c(117:119),
+  map(congresses,
       \(x) fsubset(votes, congress == x, -congress)
   )
 rm(votes); gc()
@@ -84,14 +91,31 @@ map(votes_all, \(x) table(x$cast_code))
 
 ```{r}
 members <- fread("data/HSall_members.csv") %>% 
-  fsubset(congress %iin% 117:119)
+  fsubset(congress %iin% congresses)
 members_all  %<-%
-  map(c(117:119),
+  map(congresses,
       \(x) fsubset(members, congress == x))
 rm(members); gc();
 ```
 
 `icprs` is the unique identifier for each member.
+
+```{r}
+map(members_all,
+    \(x) table(x$party_code))
+```
+
+```{r}
+members_all <- map(members_all,
+    \(x) x %>% 
+      fmutate(party_code = fcase(
+        party_code == 100, "D",
+        party_code == 200, "R",
+        party_code == 328, "I"
+      )))
+```
+
+
 
 ## Join member and votes
 
@@ -130,6 +154,83 @@ hs_memb_votes_all <- map(hs_memb_votes_all,
 hs_memb_votes_all[[2]]
 ```
 
+Separate the `bioname` into first and last names. Here I will compare using the `dplyr::separate` command to `data.table::tstrsplit` together with `collapse::ftransform`.
+
+```{r}
+#| warning: false
+#| eval: false
+microbenchmark(
+  dplry = hs_memb_votes_all[[2]] %>% 
+    separate(bioname, c("last_name", "first"), sep = ", "),
+  coll = hs_memb_votes_all[[2]] %>%
+    ftransform(
+      tstrsplit(bioname, ", ", fixed = TRUE) %>%
+        setNames(c("last_name", "first", "suffix"))
+    ) %>%
+    fselect(-bioname, -suffix)
+)
+```
+
+The speed gain is 400\%!
+
+Unfortunately, there is one inconsistency regarding the placement of suffixes. For some reason Josiah Bonner has the "Jr." in the wrong place. I'll correct that separately, before mapping across the data frames.
+
+```{r}
+map(tmp,
+    \(x) x %>% 
+  fsubset(grepl("Jr.", bioname, fixed = T), bioname) %>% unique)
+```
+
+```{r}
+hs_memb_votes_all <- map(
+  hs_memb_votes_all,
+  \(x) x %>% ftransform(
+    bioname =  stri_replace_all_fixed(bioname, ", Jr.", "")
+  )
+)
+```
+
+
+```{r}
+# h_memb_votes_all %<-%
+#   map(
+#     h_memb_votes_all,
+#     \(x) x %>%
+#       ftransform(
+#         tstrsplit(bioname, ", ", fixed = TRUE) %>%
+#           setNames(c("last_name", "first", "suffix"))
+#       ) %>%
+#       fselect(-bioname, -suffix)
+#   )
+hs_memb_votes_all %<-%
+  map(
+    hs_memb_votes_all,
+    \(x) x %>%
+      ftransform(
+        tstrsplit(bioname, ", ", fixed = TRUE) %>%
+          setNames(c("last_name", "first_name"))
+      ) %>%
+      fselect(-bioname)
+  )
+```
+
+Change `party_code` to character, and create a `name` variable.
+
+```{r}
+hs_memb_votes_all %<-%
+  map(
+    hs_memb_votes_all,
+    \(x) x %>%
+      ftransform(name = paste0(last_name, "_", state_abbrev, "_", party_code)) %>% 
+      fselect(-first_name, -icpsr)
+  )
+```
+
+```{r}
+glimpse(hs_memb_votes_all[[1]])
+```
+
+
 
 # House
 
@@ -145,7 +246,7 @@ h_memb_votes_all[[1]]
 Remove members who did not serve a full term.
 
 ```{r}
-c(max_117, max_118, max_119) %<-%
+maxes %<-%
   map(h_memb_votes_all,
       \(x) fcount(x, GRPN(bioname)) %$% fmax(N))
 ```
@@ -166,7 +267,7 @@ microbenchmark(
 h_memb_votes_all <-
   map2(
     h_memb_votes_all,
-    c(max_117, max_118, max_119),
+    maxes,
     \(x, y) fsubset(x, GRPN(bioname) %==% y)
   )
 ```
@@ -209,10 +310,10 @@ h_memb_votes_all %<-%
   map(
     h_memb_votes_all,
     \(x) x %>%
-      fmutate(party_code = fcase(
-        party_code == 100, "D",
-        party_code == 200, "R"
-      )) %>%
+      # fmutate(party_code = fcase(
+      #   party_code == 100, "D",
+      #   party_code == 200, "R"
+      # )) %>%
       unite(name, c("last_name", "state_abbrev", "party_code")) %>%
       fselect(-first, -icpsr)
   )
