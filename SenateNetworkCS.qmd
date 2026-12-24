@@ -1,0 +1,112 @@
+---
+title: "Senate Network"
+format: gfm
+---
+
+
+```{r}
+#| message: false
+options(paged.print = F, digits = 4)
+libraries <- c(
+  "magrittr", "zeallot", "collapse", "data.table",
+  "igraph"
+  )
+invisible(lapply(libraries, library, character.only = T))
+```
+
+```{r}
+s_euc_dists <- readRDS("data/s_euc_distances.rds")
+s_115_dists <- s_euc_dists$`115`
+rm(s_euc_dists)
+```
+
+```{r}
+members <- readRDS("data/members_all.rds")
+s_members_115 <- members[[2]] %>% fsubset(chamber %==% "Senate")
+rm(members); gc()
+```
+
+```{r}
+names(s_members_115)
+```
+
+```{r}
+s_members_115 %<>% 
+  fselect(name, icpsr, state_abbrev, party_code, nominate_dim1,
+          nominate_dim2, nokken_poole_dim1, nokken_poole_dim2)
+```
+
+```{r}
+s_115_mat <- as.matrix(s_115_dists)
+s_115_mat %>% fsubset(1:5, 1:5)
+```
+
+```{r}
+(senate_nft <- setdiff(s_members_115$name, rownames(s_115_mat)))
+s_members_115 %<>%
+  fsubset(name %!in% senate_nft)
+```
+
+# igraph
+
+```{r}
+s_115_igraph <- 
+  graph_from_adjacency_matrix(
+    s_115_mat, mode = "undirected", weighted = T
+  )
+```
+
+```{r}
+s_115_igraph
+```
+
+```{r}
+idx <- match(V(s_115_igraph)$name, s_members_115$name)
+s_115_members_aligned <- 
+  ss(s_members_115, idx) %>% 
+  ftransform(name = NULL)
+```
+
+```{r}
+vertex_attr(s_115_igraph) <- 
+  modifyList(vertex_attr(s_115_igraph), as.list(s_members_115))
+```
+
+```{r}
+s_115_igraph
+```
+
+```{r}
+s_115_igraph_strength <-  strength(s_115_igraph)
+s_115_igraph_strength %>% sort %>% head(3)
+s_115_igraph_strength %>% sort %>% tail(3)
+```
+
+```{r}
+s_115_igraph_closeness <- closeness(s_115_igraph, normalized = T)
+s_115_igraph_closeness %>% sort %>% head(3)
+s_115_igraph_closeness %>% sort %>% tail(3)
+```
+
+```{r}
+s_115_igraph_centrality <- eigen_centrality(s_115_igraph)$vector
+s_115_igraph_centrality %>% sort %>% head(3)
+s_115_igraph_centrality %>% sort %>% tail(3)
+```
+
+# network
+
+```{r}
+detach(package:igraph)
+library(network)
+```
+
+
+```{r}
+(s_115_network <- 
+  network(s_115_mat, directed = F, ignore.eval = F, names.eval = "weight",
+          vertex.attr = s_115_members_aligned))
+```
+
+
+

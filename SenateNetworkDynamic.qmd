@@ -1,0 +1,182 @@
+---
+title: "Senate Network"
+format: gfm
+---
+
+
+```{r}
+#| message: false
+options(paged.print = F, digits = 4)
+libraries <- c(
+  "magrittr", "zeallot", "collapse", "data.table",
+  "network", "sna", "networkDynamic", "tsna", "stringi"
+  )
+invisible(lapply(libraries, library, character.only = T))
+```
+
+```{r}
+congresses <- 115:118
+```
+
+```{r}
+senate_members <- fread("data/HSall_members.csv") %>% 
+  fsubset(congress %iin% congresses) %>% 
+  fsubset(chamber %iin% c("Senate", "President"))
+
+pres_icpsrs <- fsubset(
+  senate_members, 
+  chamber %==% "President") %$% icpsr %>% unique()
+
+senate_members %<>% 
+  fsubset(chamber %!=% "President") %>% 
+  rsplit(~ congress)
+```
+
+```{r}
+senate_members %<>%
+  lapply(\(x) x %>%
+    fmutate(party_code = fcase(
+      party_code == 100, "D",
+      party_code == 200, "R",
+      party_code == 328, "I"
+    )) %>%
+    fmutate(party_color = fcase(
+      party_code == "D", "blue",
+      party_code == "R", "red",
+      party_code == "I", "purple"
+    )))
+```
+
+```{r}
+senate_members %<>%
+  lapply(\(x) x %>%
+    ftransform(
+      bioname = stri_replace_all_fixed(bioname, ", Jr.", "")
+    ) %>%
+    ftransform(
+      tstrsplit(bioname, ", ", fixed = TRUE) %>%
+        setNames(c("last_name", "first_name", "suffix"))
+    ) %>%
+    fmutate(
+      name = paste0(last_name, "_", state_abbrev, "_", party_code)
+    ) %>%
+    fselect(-last_name, -first_name, -suffix) %>%
+    roworder(name))
+```
+
+```{r}
+attrs_to_keep <- c(
+  "name", "icpsr", "party_code",
+  "nominate_dim1", "nominate_dim2", "nokken_poole_dim1",
+  "nokken_poole_dim2", "party_color"
+)
+senate_attributes <- 
+  lapply(senate_members, \(x) fselect(x, attrs_to_keep))
+```
+
+
+```{r}
+senate_votes <- fread("data/HSall_votes.csv") %>% 
+  fsubset(congress %iin% congresses) %>% 
+  fsubset(chamber %==% "Senate") %>% 
+  fsubset(icpsr %!in% pres_icpsrs, congress, rollnumber, icpsr, cast_code) %>% 
+  rsplit(~ congress) %>% 
+  setLabels(paste0(congresses, "th Congress"))
+vlabels(senate_votes); namlab(senate_votes)
+```
+
+```{r}
+senate_names <- lapply(senate_attributes,
+                       \(x) fselect(x, name, icpsr))
+senate_memb_votes <- Map(
+    \(x, y) join(x, y, on = c("icpsr")) %>% 
+      roworder(name),
+  senate_votes, senate_names 
+)
+senate_memb_votes[[1]] %>% head
+```
+
+```{r}
+senate_memb_votes %<>%
+  Map(\(x) x %>% 
+        fmutate(cast_code = fcase(
+          cast_code == 1, 1,
+          default = 0
+        )), .)
+```
+
+Remove senators from the first year who did not serve a full term.
+
+```{r}
+max_1 <- fmax(GRPN(senate_memb_votes[[1]]$name))
+senate_memb_votes[[1]] <- 
+  fsubset(senate_memb_votes[[1]], GRPN(name) %==% max_1)
+senate_attributes[[1]] %<>% fsubset(name %in% rownames(senate_matrix[[1]]))
+```
+
+```{r}
+senate_memb_votes_wide <-
+  lapply(
+    senate_memb_votes,
+    \(x) x %>%
+      pivot("name", "cast_code", "rollnumber", how = "w") %>%
+      { setRownames(qM(fselect(., -name)), .$name) }
+  )
+```
+
+
+```{r}
+senate_euc_dists <-
+  lapply(
+    senate_memb_votes_wide,
+    \(x) dist(x, method = "euclidean")
+  )
+senate_matrix <- lapply(senate_euc_dists, as.matrix)
+fsubset(senate_matrix[[1]], 1:5, 1:5)
+```
+
+# Construct networks
+
+```{r}
+senate_net <-
+  Map(
+    \(x, y) network(
+      x,
+      matrix.type = "adjacency",
+      directed = F, 
+      ignore.eval = F,
+      names.eval = "weight",
+      vertex.attr = y
+    ),
+    senate_matrix, senate_attributes
+  )
+```
+
+```{r}
+senate_net[[1]] %e% "weight" %>% head
+```
+
+
+# Construct networkDynamic Object
+
+```{r}
+sen_net_dynamic <- 
+  networkDynamic(network.list = senate_net,
+                 vertex.pid = "vertex.names",
+                 create.TEAs = T)
+```
+
+```{r}
+sen_net_dynamic
+```
+
+```{r}
+sen_net_dynamic_df <- as.data.frame(sen_net_dynamic)
+head(sen_net_dynamic_df)
+```
+
+```{r}
+get.vertex.pid(sen_net_dynamic)[1:5]
+```
+
+

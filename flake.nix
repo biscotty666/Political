@@ -39,6 +39,7 @@
               haven
               here
               hexbin
+              intergraph
               jtools
               kableExtra
               kit
@@ -53,6 +54,7 @@
               quanteda_textstats
               quanteda_textplots
               readtext
+              reshape
               seededlda
               sf
               sjPlot

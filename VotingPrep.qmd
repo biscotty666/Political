@@ -1,0 +1,282 @@
+---
+title: "Voting"
+format: html
+---
+
+[source](https://voteview.com/data)
+
+
+```{r}
+#| message: false
+options(paged.print = F, digits = 4)
+libraries <- c(
+  "tidyverse", "magrittr", "smacof",
+  "zeallot", "collapse", "data.table"
+  )
+invisible(lapply(libraries, library, character.only = T))
+stri_replace_all_fixed <- stringi::stri_replace_all_fixed
+microbenchmark <- microbenchmark::microbenchmark
+```
+
+
+```{r}
+#| eval: false
+rollcalls <- fread("data/HSall_rollcalls.csv")
+parties <- fread("data/HSall_parties.csv")
+```
+
+# Preparation
+
+## Process `votes`
+
+### Subset three years 
+
+In order to minimize memory usage, I will first subset the data on read. After preparing my three data sets, I will unload the votes object from memory.
+
+```{r}
+congresses <- c(113, 115, 117, 119)
+```
+
+
+```{r}
+votes <- fread("data/HSall_votes.csv") %>% 
+  fsubset(congress %iin% congresses) %>% 
+  fsubset(icpsr %!in% 99911:99913, congress, chamber, rollnumber, icpsr, cast_code)
+```
+
+
+```{r}
+#| eval: false
+vlabels(tmp)
+namlab(tmp)
+```
+
+
+```{r}
+votes_all <- rsplit(votes, ~ congress, drop = TRUE) %>% 
+  setLabels(paste0(congresses, "th Congress"))
+vlabels(votes_all); namlab(votes_all)
+rm(votes); gc()
+```
+
+### Cast codes
+
+```{r}
+map(votes_all, \(x) funique(x$cast_code))
+```
+
+Cast Codes
+cast_code 	Description
+0 	Not a member of the chamber when this vote was taken
+1 	Yea
+2 	Paired Yea
+3 	Announced Yea
+4 	Announced Nay
+5 	Paired Nay
+6 	Nay
+7 	Present (some Congresses)
+8 	Present (some Congresses)
+9 	Not Voting (Abstention)
+
+Recode yay as 1 and nay as 0. Present and abstention are recoded to convenient placeholders.
+
+```{r}
+votes_all %<-%
+  map(
+    votes_all,
+    \(x) x %>%
+      fmutate(cast_code = fcase(
+        cast_code == 6, 0,
+        cast_code == 1, 1,
+        cast_code == 7, 5,
+        cast_code == 9, 10
+      ))
+  )
+```
+
+```{r}
+map(votes_all, \(x) table(x$cast_code))
+```
+
+```{r}
+saveRDS(votes_all, "data/votes_all.rds")
+```
+
+
+## Process members
+
+```{r}
+members <- fread("data/HSall_members.csv") %>% 
+  fsubset(congress %iin% congresses) %>% 
+  fsubset(chamber %!=% "President")
+members_all  %<-%
+  map(congresses,
+      \(x) fsubset(members, congress == x))
+rm(members); gc();
+```
+
+```{r}
+map(members_all, \(x) table(x$party_code))
+members_all <- map(members_all,
+    \(x) x %>% 
+      fmutate(party_code = fcase(
+        party_code == 100, "D",
+        party_code == 200, "R",
+        party_code == 328, "I"
+      )))
+map(members_all, \(x) table(x$party_code))
+```
+
+This needs a benchmark 
+```
+microbenchmark(
+  dplry = hs_memb_votes_all[[2]] %>% 
+    separate(bioname, c("last_name", "first"), sep = ", "),
+  coll = hs_memb_votes_all[[2]] %>%
+    ftransform(
+      tstrsplit(bioname, ", ", fixed = TRUE) %>%
+        setNames(c("last_name", "first", "suffix"))
+    ) %>%
+    fselect(-bioname, -suffix)
+) 
+```
+
+```{r}
+members_all <- map(
+    members_all,
+    \(x) x %>%
+      ftransform(
+        bioname = stri_replace_all_fixed(bioname, ", Jr.", "")
+      ) %>% 
+      ftransform(
+        tstrsplit(bioname, ", ", fixed = TRUE) %>%
+          setNames(c("last_name", "first_name", "suffix"))
+      ) %>% 
+      fmutate(
+        name = paste0(last_name, "_", state_abbrev, "_", party_code)
+      ) %>% 
+      fselect(-last_name, -first_name, -suffix)
+)
+```
+
+```{r}
+saveRDS(members_all, "data/members_all.rds")
+```
+
+
+`icprs` is the unique identifier for each member.
+
+## Join member and votes
+
+Check if bioname is needed.
+
+```{r}
+namlab(votes_all)
+```
+
+```{r}
+hs_memb_votes_all <- map2(
+  votes_all, members_all, 
+  \(x, y) join(x, y, on = c("icpsr", "chamber"))
+)
+namlab(hs_memb_votes_all)
+```
+
+
+```{r}
+#| eval: false
+hs_memb_votes_all_orig %<-%
+  map2(
+    members_all, votes_all,
+    \(members, votes) members %>%
+      left_join(votes, by = c("icpsr", "chamber"))
+    # %>%
+    #   fselect(
+    #     chamber, bioname, name, party_code, state_abbrev,
+    #     cast_code, rollnumber, icpsr
+    #   )
+  )
+hs_memb_votes_all_coll %<-%
+  map2(
+    members_all, votes_all, 
+    \(x, y) join(x, y, on = c("icpsr", "chamber"), multiple = T)
+    # %>%
+    #   fselect(
+    #     chamber, bioname, name, party_code, state_abbrev,
+    #     cast_code, rollnumber, icpsr
+    #   )
+  )
+hs_memb_votes_all_orig_swap %<-%
+  map2(
+    votes_all, members_all, 
+    \(votes, members) votes %>%
+      left_join(members, by = c("icpsr", "chamber"))
+    # %>%
+    #   fselect(
+    #     chamber, bioname, name, party_code, state_abbrev,
+    #     cast_code, rollnumber, icpsr
+    #   )
+  )
+hs_memb_votes_all_coll_swap %<-%
+  map2(
+    votes_all, members_all,
+    \(x, y) join(x, y, on = c("icpsr", "chamber"))
+    # %>%
+    #   fselect(
+    #     chamber, bioname, name, party_code, state_abbrev,
+    #     cast_code, rollnumber, icpsr
+    #   )
+  )
+
+str(hs_memb_votes_all_orig[[3]]); str(hs_memb_votes_all_coll[[3]]) str(hs_memb_votes_all_orig_swap[[3]]); str(hs_memb_votes_all_coll_swap[[3]])
+```
+
+```{r}
+#| eval: false
+non_voting_members <- map2(
+  members_all, votes_all,
+  \(x, y) join(x, y, on = c("icpsr", "chamber"), how = "anti")
+)
+```
+
+```{r}
+#| eval: false
+unmatched_votes <- map2(
+  votes_all, members_all,
+  \(x, y) join(x, y, on = c("icpsr", "chamber"), how = "anti")
+)
+unique_unmatched <- map(
+  unmatched_votes,
+  \(df) fcount(df, icpsr, chamber)
+)
+```
+
+```{r}
+#| eval: false
+(all_unmatched_summary <- rowbind(unique_unmatched, idcol = "congress"))
+```
+
+
+
+The data includes mock votes from the president when he has made his position public.
+
+
+I will remove these from the data.
+
+
+```{r}
+hs_memb_votes_all[[3]]
+```
+
+
+```{r}
+namlab(hs_memb_votes_all)
+```
+
+
+```{r}
+saveRDS(hs_memb_votes_all, "data/hs_memb_votes.rds")
+```
+
+
+

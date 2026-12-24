@@ -1,0 +1,357 @@
+---
+title: "Voting"
+format: html
+---
+
+[source](https://voteview.com/data)
+
+
+```{r}
+#| message: false
+options(paged.print = F, digits = 4)
+libraries <- c(
+  "tidyverse", "magrittr", "smacof", "ggrepel", 
+  "zeallot", "collapse", "data.table"
+  )
+invisible(lapply(libraries, library, character.only = T))
+```
+
+
+# House
+
+```{r}
+hs_memb_votes_all <- readRDS("data/hs_memb_votes.rds")
+```
+
+```{r}
+namlab(hs_memb_votes_all)
+```
+
+
+Now I will process the House data separately from the Senate data.
+
+```{r}
+h_memb_votes_all  %<-%
+  map(hs_memb_votes_all, 
+      \(x) fsubset(x, chamber %==% "House", -chamber))
+```
+
+Remove members who did not serve a full term.
+
+```{r}
+maxes_h %<-%
+  map(h_memb_votes_all,
+      \(x) fmax(GRPN(x$bioname)))
+maxes_h[[3]]
+```
+
+```{r}
+microbenchmark <- microbenchmark::microbenchmark
+microbenchmark(
+  dplyr = h_memb_votes_all[[3]] %>%
+    group_by(bioname) %>%
+    filter(n() == 996) %>%
+    ungroup(),
+  collapse = h_memb_votes_all[[3]] %>%
+    fsubset(GRPN(bioname) == 996)
+)
+```
+
+```{r}
+h_memb_votes_all <-
+  map2(
+    h_memb_votes_all,
+    maxes_h,
+    \(x, y) fsubset(x, GRPN(bioname) %==% y)
+  )
+```
+
+Separate the `bioname` into first and last names. Here I will compare the `dplyr::separate` command to `data.table::tstrsplit` together with `collapse::ftransform`.
+
+
+
+The speed gain is 400\%!
+
+Change `party_code` to character, and create a `name` variable.
+
+```{r}
+table(h_memb_votes_all[[1]]$cast_code)
+```
+
+Unlike the examples, I will convert "present" and "absent" to nay votes.
+
+```{r}
+h_memb_votes_all %<-%
+  map(
+    h_memb_votes_all,
+    \(x) x %>%
+      fmutate(cast_code = fcase(
+        cast_code == 5, 0,
+        cast_code == 10, 0,
+        default = cast_code
+      ))
+  )
+```
+
+```{r}
+table(h_memb_votes_all[[1]]$cast_code)
+```
+
+Now I need to pivot the three tables. 
+
+```{r}
+#| warning: false
+microbenchmark(
+  td = h_memb_votes_all[[2]] %>%
+    pivot_wider(values_from = cast_code, names_from = rollnumber),
+  co = h_memb_votes_all[[2]] %>%
+    pivot("name", "cast_code", "rollnumber", how = "w")
+)
+```
+
+```{r}
+h_memb_votes_all <-
+  map(
+    h_memb_votes_all,
+    \(x) x %>%
+      pivot("name", "cast_code", "rollnumber", how = "w") %>%
+      column_to_rownames(var = "name")
+  )
+```
+
+```{r}
+h_euc_distances <- 
+  map(
+    h_memb_votes_all,
+    \(x) dist(x, method = "euclidean")
+  )
+```
+
+```{r}
+h_euc_distances[[1]] %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+```{r}
+h_man_distances <- 
+  map(
+    h_memb_votes_all,
+    \(x) dist(x, method = "manhattan")
+  )
+h_man_distances[[1]] %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+```{r}
+h_euc_mds <- map(
+  h_euc_distances, \(x) mds(x, ndim = 2, type = "ordinal")
+)
+```
+
+```{r}
+map(1:4, \(x) h_euc_mds[[x]]$stress)
+```
+
+up to .05 is a good fit.
+
+```{r}
+map(1:4, \(x) h_euc_mds[[x]])
+```
+
+
+```{r}
+mds_dfs_euc <- map(
+  h_euc_mds,
+  \(x) as.data.frame(x$conf) %>%
+    ftransform(name = rownames(.))
+)
+```
+
+```{r}
+mds_dfs_euc[[2]] <- mds_dfs_euc[[2]] %>% 
+  fsubset(name != "JONES_NC_R")
+```
+
+
+```{r}
+plot_2d_distance <- function(df, lab, overlaps = 40) {
+  ggplot(df) +
+    geom_point(aes(x = D1, y = D2)) +
+    geom_text_repel(aes(x = D1, y = D2, label = name), max.overlaps = overlaps) +
+    labs(x = lab, y = " ") +
+    theme(
+      axis.text.y = element_blank(),
+      axis.ticks.y = element_blank()
+    )
+}
+map(
+  mds_dfs_euc, 
+  \(x) plot_2d_distance(x, "Euclidean distance-based ordering of votes")
+)
+```
+
+```{r}
+h_man_mds <- map(
+  h_man_distances, \(x) mds(x, ndim = 2, type = "ordinal")
+)
+mds_dfs_man <- map(
+  h_man_mds,
+  \(x) as.data.frame(x$conf) %>%
+    ftransform(name = rownames(.))
+)
+mds_dfs_man[[2]] <- mds_dfs_man[[2]] %>% 
+  fsubset(name != "JONES_NC_R")
+```
+
+```{r}
+map(
+  mds_dfs_man, 
+  \(x) plot_2d_distance(x, "Manhattan distance-based ordering of votes")
+)
+```
+
+# Senate
+
+```{r}
+s_memb_votes_all  %<-%
+  map(hs_memb_votes_all, 
+      \(x) fsubset(x, chamber %==% "Senate", -chamber))
+```
+
+```{r}
+maxes_s %<-%
+  map(s_memb_votes_all,
+      \(x) fmax(GRPN(x$bioname)))
+maxes_s[[3]]
+```
+
+```{r}
+s_memb_votes_all <-
+  map2(
+    s_memb_votes_all,
+    maxes_s,
+    \(x, y) fsubset(x, GRPN(bioname) %==% y)
+  )
+```
+
+```{r}
+table(s_memb_votes_all[[1]]$cast_code)
+```
+
+```{r}
+s_memb_votes_all %<-%
+  map(
+    s_memb_votes_all,
+    \(x) x %>%
+      fmutate(cast_code = fcase(
+        cast_code == 5, 0,
+        cast_code == 10, 0,
+        default = cast_code
+      ))
+  )
+```
+
+```{r}
+s_memb_votes_all <-
+  map(
+    s_memb_votes_all,
+    \(x) x %>%
+      pivot("name", "cast_code", "rollnumber", how = "w") %>%
+      column_to_rownames(var = "name")
+  )
+```
+
+```{r}
+s_euc_distances <- 
+  map(
+    s_memb_votes_all,
+    \(x) dist(x, method = "euclidean")
+  )
+s_euc_distances[[1]] %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+
+```{r}
+s_man_distances <- 
+  map(
+    s_memb_votes_all,
+    \(x) dist(x, method = "manhattan")
+  )
+s_man_distances[[1]] %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+
+```{r}
+s_man_distances <- 
+  map(
+    s_man_distances,
+    \(x) dist(x, method = "manhattan")
+  )
+s_man_distances[[1]] %>% as.matrix() %>% fsubset(1:5, 1:5)
+```
+
+```{r}
+s_euc_mds <- map(
+  s_euc_distances, \(x) mds(x, ndim = 2, type = "ordinal")
+)
+map(1:4, \(x) s_euc_mds[[x]]$stress)
+```
+
+```{r}
+s_man_mds <- map(
+  s_man_distances, \(x) mds(x, ndim = 2, type = "ordinal")
+)
+map(1:4, \(x) s_man_mds[[x]]$stress)
+```
+
+```{r}
+mds_dfs_euc_s <- map(
+  s_euc_mds,
+  \(x) as.data.frame(x$conf) %>%
+    ftransform(name = rownames(.))
+)
+```
+
+```{r}
+map(
+  mds_dfs_euc_s, 
+  \(x) plot_2d_distance(x, "Euclidean distance-based ordering of votes", overlaps = 15)
+)
+```
+
+```{r}
+mds_dfs_man_s <- map(
+  s_man_mds,
+  \(x) as.data.frame(x$conf) %>%
+    ftransform(name = rownames(.))
+)
+```
+
+```{r}
+map(
+  mds_dfs_man_s, 
+  \(x) plot_2d_distance(x, "Manhattan distance-based ordering of votes", overlaps = 10)
+)
+```
+
+```{r}
+dists <- list(h_euc_distances, h_man_distances, s_euc_distances, s_man_distances)
+paths <- c("h_euc_distances", "h_man_distances", "s_euc_distances", "s_man_distances")
+paths <- paste0("data/", paths, ".rds")
+invisible(Map(\(dist, path) saveRDS(dist, path,
+                                    compress = F), dists, paths))
+```
+
+
+```{r}
+(hac_s <- map(
+  s_euc_distances, \(x) hclust(x)
+))
+```
+
+```{r}
+plot(hac_s[[1]])
+```
+
+
+
+
+

@@ -1,0 +1,363 @@
+---
+title: "Processing ANES"
+format: gfm
+---
+
+```{r}
+#| message: false
+library(magrittr)
+library(tidyverse)
+library(collapse)
+library(survey)
+library(anesr)
+fread <- data.table::fread
+```
+
+```{r}
+data(package="anesr")
+data("timeseries_cum_doc")
+View(timeseries_cum_doc)
+```
+
+```{r}
+library(haven)
+anes_h <- read_dta("data/anes/anes_timeseries_2020_stata_20220210.dta")
+```
+
+```{r}
+attr(anes_h$V201600, "labels") %>% str
+tmp <- as_factor(anes_h$V201600)
+head(tmp)
+```
+
+
+```{r}
+anes <- fread("data/anes/anes_timeseries_2020_csv_20220210.csv")
+```
+
+# Limit to fresh sample data
+
+```{r}
+anes %<>% fsubset(!is.na(V200015b))
+anes_h %<>% fsubset(!is.na(V200015b))
+anes_h$sex <- as_factor(anes_h$V201600)
+levels(anes_h$sex)
+head(anes_h$V201600)
+```
+
+
+# Add descriptions
+
+## Sex
+
+```{r}
+V201600_sex <- data.frame(
+  sex = as.factor(c(
+    "-9. Refused",
+    "1. Male",
+    "2. Female"
+  )),
+  codes = c(-9, 1, 2)
+)
+anes %<>% left_join(V201600_sex, by = join_by(V201600 == codes))
+```
+
+## Party
+
+```{r}
+V201228_party228 <- data.frame(
+  party228 = as.factor(c(
+    "-9. Refused",
+    "-8. Don’t know",
+    "-4. Technical error",
+    "0. No preference {VOL - video/phone only}",
+    "1. Democrat",
+    "2. Republican",
+    "3. Independent",
+    "5. Other party {SPECIFY}"
+  )),
+  codes = c(-9, -8, -4, 0:3, 5)
+)
+
+V201231_party231 <- data.frame(
+  party231 = c(
+    "-9. Refused",
+    "-8. Don’t know",
+    "1. Strong Democrat",
+    "2. Not very strong Democrat",
+    "3. Independent-Democrat",
+    "4. Independent",
+    "5. Independent-Republican",
+    "6. Not very strong Republican",
+    "7. Strong Republican"
+  ),
+  codes = c(-9, -8, 1:7)
+)
+
+anes %<>% 
+  left_join(V201231_party231, by = join_by(V201231x == codes)) %>% 
+  left_join(V201228_party228, by = join_by(V201228 == codes))
+```
+
+## Race
+
+```{r}
+V201549x_race <- data.frame(
+  race = as_factor(c(
+    "-9. Refused",
+    "-8. Don’t know",
+    "1. White, non-Hispanic",
+    "2. Black, non-Hispanic",
+    "3. Hispanic",
+    "4. Asian or Native Hawaiian/other Pacific Islander, non-Hispanic
+alone",
+    "5. Native American/Alaska Native or other race, non-Hispanic
+alone",
+    "6. Multiple races, non-Hispanic"
+  )),
+  codes = c(-9, -8, 1:6)
+)
+
+anes %<>% left_join(V201549x_race, by = join_by(V201549x == codes))
+```
+
+## Education
+
+```{r}
+V201511x_edu <- data.frame(
+  edu = as_factor(c(
+    "-9. Refused",
+    "-8. Don’t know",
+    "-2. Missing, other specify not coded for preliminary release",
+    "1. Less than high school credential",
+    "2. High school credential",
+    "3. Some post-high school, no bachelor’s degree",
+    "4. Bachelor’s degree",
+    "5. Graduate degree"
+  )),
+  codes = c(-9, -8, -2, 1:5)
+)
+anes %<>% left_join(V201511x_edu, by = join_by(V201511x == codes)) 
+```
+
+## Religion
+
+### Attend at all
+
+```{r}
+V201452_attend_yn <- data.frame(
+  attend_yn = as.factor(c(
+    "-9. Refused",
+    "-8. Don’t know",
+    "1. Yes",
+    "2. No"
+  )),
+  codes = c(-9, -8, 1, 2)
+)
+anes %<>% left_join(V201452_attend_yn, by = join_by(V201452 == codes))
+```
+
+### If attends, frequency
+
+```{r}
+V201453_attend <- data.frame(
+  attend = as_factor(c(
+    "-9. Refused",
+    "-8. Don’t know",
+    "-1. Inapplicable",
+    "1. Every week",
+    "2. Almost every week",
+    "3. Once or twice a month",
+    "4. A few times a year",
+    "5. Never"
+  )),
+  codes = c(-9, -8, -1, 1:5)
+)
+anes %<>% left_join(V201453_attend, by = join_by(V201453 == codes))
+```
+
+## Attention to politics/elections
+
+```{r}
+V201005_attention <- data.frame(
+  attention = as.factor(c(
+    "-9. Refused",
+    "1. Always",
+    "2. Most of the time",
+    "3. About half the time",
+    "4. Some of the time",
+    "5. Never"
+  )),
+  codes = c(-9, 1:5)
+)
+
+anes %<>% left_join(V201005_attention, by = join_by(V201005 == codes))
+```
+
+# Recoding
+
+## Sex and attention
+
+```{r}
+anes %<>% 
+  fmutate(sex = fct_recode(sex, NULL = "-9. Refused"),
+          attention = fct_recode(attention, NULL = "-9. Refused"))
+```
+
+```{r}
+make_anes_design <- function() svydesign(data = anes, ids = ~V200015c,
+            strata = ~V200015d, weights = ~V200015b, nest = T)
+```
+
+```{r}
+anes_design <- make_anes_design()
+```
+
+```{r}
+svytable(~attention + sex, anes_design, round = T)
+```
+
+## Attend
+
+```{r}
+load("data/anes 2020 survey data.rdata")
+```
+
+```{r}
+anes %<>%
+  fmutate(
+    attend = fct_recode(attend,
+      NULL = "-9. Refused",
+      NULL = "-8. Don’t know",
+      "1. Never" = "-1. Inapplicable",
+      "2. few times a year, month" = "3. Once or twice a month",
+      "2. few times a year, month" = "4. A few times a year",
+      "1. Never" = "5. Never",
+      "3. Almost every week" = "2. Almost every week",
+      "4. Every week" = "1. Every week"
+    )
+  ) %>%
+  fmutate(
+    attend = fct_relevel(
+      attend,
+      "1. Never", "2. few times a year, month",
+      "3. Almost every week", "4. Every week"
+    )
+  )
+```
+
+## Party
+
+```{r}
+anes %<>% fmutate(partyid7pt = fct_recode(party231,
+                             NULL = "-8. Don’t know",
+                             NULL = "-9. Refused"),
+          partyid_num = as.numeric(partyid7pt),
+          attend_num = as.numeric(attend))
+```
+
+```{r}
+(regmodel <- lm(partyid_num ~ attend_num, weight = V200015b,
+               data = anes))
+```
+
+```{r}
+summary(regmodel)
+```
+
+```{r}
+anes_design <- make_anes_design()
+regmodel2 <- svyglm(as.numeric(partyid7pt) ~ attend_num,
+                    design = anes_design)
+summary(regmodel2)
+```
+
+```{r}
+regmodel3 <- svyglm(partyid_num ~ attend,
+                    design = anes_design)
+regmodel3$coefficients
+```
+
+```{r}
+anes$party228 %>% unique()
+```
+
+```{r}
+#| eval: false
+anes %>% 
+  fmutate(
+    party228 = fct_recode(party228,
+      NULL = "-9. Refused",
+      NULL = "-8. Don’t know",
+      "3. Independent" = "4. Independent",
+      "3. Independent" = "3. Independent-Democrat",
+      "3. Independent" = "5. Independent-Republican",
+      "1. Democrat" = "1. Strong Democrat",
+      "1. Democrat" = "2. Not very strong Democrat",
+      "2. Republican" = "7. Strong Republican",
+      "2. Republican" = "6. Not very strong Republican",
+      NULL = "5. Other party {SPECIFY}"
+    ),
+    party228 = fct_relevel(
+      party228, "1. Democrat", "2. Republican",
+      "3. Independent"
+    )
+  )
+
+```
+
+
+```{r}
+table(anes$attend_yn)
+table(anes_data$attend)
+```
+
+
+```{r}
+anes_svy <- make_anes_design()
+```
+
+```{r}
+prop.table(svytable(~party228 + attend, design = anes_svy, 
+                            round = TRUE), margin=2)
+```
+
+```{r}
+svytable(~partyid + attend, subset(anes_svy, sex == "1. Male"), 
+         round=TRUE)
+```
+
+```{r}
+anes_data %<>%
+  fmutate(agecat = case_when(
+    V201507x %in% 15:29 ~ "18 to 29",
+    V201507x %in% 30:49 ~ "30 to 49",
+    V201507x %in% 50:59 ~ "50 to 59",
+    V201507x %in% 60:100 ~ "60 and above"
+  )) %>%
+  fmutate(
+    agecat = as_factor(agecat),
+    agecat = fct_relevel(
+      agecat, "18 to 29",
+      "30 to 49", "50 to 59", "60 and above"
+    )
+  )
+```
+
+```{r}
+anes_data$partyid %>% unique()
+```
+
+
+```{r}
+load("data/anes 2020 survey data.rdata")
+```
+
+```{r}
+anes_20$V201600 %>% unique
+```
+
+```{r}
+anes_data$sex %>% unique
+```
+
